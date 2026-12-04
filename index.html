@@ -267,7 +267,7 @@ function fresh() {
   else if (mins < 24 * 60) txt = `Hace ${Math.round(mins / 60)} h`;
   else txt = "Del " + t.toLocaleDateString("es-VE", { day: "numeric", month: "short" });
   const antigua = !(mins >= 0 && mins < 60);
-  $("freshTxt").textContent = estadoConsulta === "Actualizando…" ? estadoConsulta : (antigua ? "Sin actualizar · " + txt : txt);
+  $("freshTxt").textContent = estadoConsulta === "Actualizando…" ? estadoConsulta : (antigua ? "Sin actualizar · " + txt : estadoConsulta.startsWith("Consulta directa no") || estadoConsulta.startsWith("Sin conexión") ? "Guardadas · " + txt : txt);
   $("dot").classList.toggle("old", antigua);
   $("fresh").title = estadoConsulta || "Actualizar tasas";
 }
