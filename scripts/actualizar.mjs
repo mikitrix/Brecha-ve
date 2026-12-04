@@ -28,31 +28,29 @@ const [usd, eur, p2p] = await Promise.all([
 ]);
 
 const ask = num(p2p?.ask), bid = num(p2p?.bid);
-const next = {
-  bcv: num(usd?.promedio) ?? prev.bcv,
-  eur: num(eur?.promedio) ?? prev.eur,
-  p2p: ask && bid ? (ask + bid) / 2 : (ask ?? bid ?? prev.p2p),
-  ask: ask ?? prev.ask,
-  bid: bid ?? prev.bid,
-  fechaBCV: usd?.fechaActualizacion ? String(usd.fechaActualizacion).slice(0, 10) : prev.fechaBCV,
-};
-
-if (!usd && !eur && !p2p) {
-  console.error("No respondió ninguna fuente; no se cambia nada.");
-  process.exit(0);
+const bcv = num(usd?.promedio), euro = num(eur?.promedio);
+if (![bcv, euro, ask, bid].every(v => v !== null)) {
+  console.error("Fuentes incompletas: se conservan las tasas y su fecha original.");
+  process.exit(1);
 }
 
 // Hora de Venezuela (UTC-4) en ISO
 const ahora = new Date(Date.now() - 4 * 3600e3).toISOString().slice(0, 19) + "-04:00";
-next.actualizado = ahora;
+const fechaBCV = String(usd.fechaActualizacion || "").slice(0, 10);
+const next = {
+  bcv, eur: euro, p2p: (ask + bid) / 2, ask, bid,
+  fechaBCV: /^\d{4}-\d{2}-\d{2}$/.test(fechaBCV) ? fechaBCV : prev.fechaBCV,
+  actualizado: ahora,
+};
 
-// Historial: un punto cada 3 horas como mínimo, últimos 60 puntos (~1 semana)
+// Un punto por hora UTC, sin fabricar datos de horas sin consulta.
+const hora = t => Math.floor(Date.parse(t) / 3600000);
 const hist = Array.isArray(prev.hist) ? [...prev.hist] : [];
 const ultimo = hist[hist.length - 1];
 const punto = { t: ahora, bcv: next.bcv, p2p: next.p2p };
-if (ultimo && Date.now() - new Date(ultimo.t).getTime() < 3 * 3600e3) hist[hist.length - 1] = punto;
+if (ultimo && hora(ultimo.t) === hora(ahora)) hist[hist.length - 1] = punto;
 else hist.push(punto);
-next.hist = hist.slice(-60);
+next.hist = hist.slice(-168);
 
 await writeFile("rates.json", JSON.stringify(next, null, 1) + "\n");
 const brecha = ((next.p2p / next.bcv - 1) * 100).toFixed(1);
