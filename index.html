@@ -140,7 +140,7 @@ td.g{color:var(--pink);font-weight:600}
 <div class="app">
   <header>
     <div class="brand">Brecha <span>VE</span></div>
-    <div class="fresh" id="fresh"><i class="dot" id="dot"></i><span id="freshTxt">Tasas del 13 oct</span></div>
+    <button type="button" class="fresh" id="fresh" style="border:0;font-family:inherit;cursor:pointer" aria-label="Actualizar tasas"><i class="dot" id="dot"></i><span id="freshTxt" aria-live="polite">Tasas guardadas</span><span aria-hidden="true">↻</span></button>
   </header>
 
   <section class="hero" aria-label="Brecha cambiaria">
@@ -240,13 +240,14 @@ td.g{color:var(--pink);font-weight:600}
     </table>
   </section>
 
-  <p class="note">Tasa oficial del BCV y precio de USDT en Binance P2P (promedio entre compra y venta), vía DolarAPI y CriptoYa. Se actualiza sola cada 30 minutos. El precio P2P cambia minuto a minuto y según el método de pago, y no incluye comisiones. Es informativo, no asesoría financiera.</p>
+  <p class="note">Tasa oficial del BCV y precio de USDT en Binance P2P (promedio entre compra y venta), vía DolarAPI y CriptoYa. Consulta las fuentes al abrir y cada 10 minutos mientras está visible. Toca el indicador para actualizar manualmente. Si falla la consulta, se muestran las últimas tasas disponibles. La antigüedad corresponde a la consulta, no a la fecha valor del BCV. El precio P2P cambia minuto a minuto y según el método de pago, y no incluye comisiones. Es informativo, no asesoría financiera.</p>
 </div>
 
 <script>
 // Últimas tasas conocidas: se usan solo si no carga rates.json
 const FALLBACK = {"bcv":876.7976,"eur":982.00454402,"p2p":1008.5,"fechaBCV":"2026-10-13","actualizado":"2026-10-13T21:40:00-04:00","hist":[{"t":"2026-10-09T12:00:00-04:00","bcv":875.6505,"p2p":1007.66},{"t":"2026-10-13T21:40:00-04:00","bcv":876.7976,"p2p":1008.5}]};
 let R = { ...FALLBACK };
+let estadoConsulta = "";
 
 const $ = id => document.getElementById(id);
 const nf = (n, d = 2) => Number(n).toLocaleString("es-VE", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -265,8 +266,10 @@ function fresh() {
   else if (mins < 60) txt = `Hace ${Math.max(1, Math.round(mins))} min`;
   else if (mins < 24 * 60) txt = `Hace ${Math.round(mins / 60)} h`;
   else txt = "Del " + t.toLocaleDateString("es-VE", { day: "numeric", month: "short" });
-  $("freshTxt").textContent = txt;
-  $("dot").classList.toggle("old", !(mins < 6 * 60));
+  const antigua = !(mins >= 0 && mins < 60);
+  $("freshTxt").textContent = estadoConsulta === "Actualizando…" ? estadoConsulta : (antigua ? "Sin actualizar · " + txt : txt);
+  $("dot").classList.toggle("old", antigua);
+  $("fresh").title = estadoConsulta || "Actualizar tasas";
 }
 
 function render() {
@@ -449,23 +452,84 @@ rtMode = ["usd", "get"].includes(lsGet("brecha-rtModo")) ? lsGet("brecha-rtModo"
 setMode(lsGet("brecha-modo") === "bs" ? "bs" : "usd");
 setRtMode(rtMode);
 
-// tasas en vivo: rates.json se actualiza solo cada 30 minutos
-async function cargar() {
-  try {
-    const r = await fetch("rates.json?t=" + Date.now(), { cache: "no-store" });
-    if (!r.ok) return;
-    const d = await r.json();
-    if (d && +d.bcv > 0 && +d.p2p > 0) {
-      R = { bcv: +d.bcv, eur: +d.eur || R.eur, p2p: +d.p2p, fechaBCV: d.fechaBCV || R.fechaBCV, actualizado: d.actualizado || R.actualizado, hist: Array.isArray(d.hist) ? d.hist : R.hist };
-      try { localStorage.setItem("brecha-tasas", JSON.stringify(R)); } catch (e) {}
-      render();
-    }
-  } catch (e) {}
+// Consulta directa, con rates.json como respaldo e historial.
+const INTERVALO_TASAS = 10 * 60 * 1000;
+const FUENTES = [
+  "https://ve.dolarapi.com/v1/dolares/oficial",
+  "https://ve.dolarapi.com/v1/euros/oficial",
+  "https://criptoya.com/api/binancep2p/USDT/VES/5"
+];
+let cargaEnCurso = null;
+let ultimaConsulta = 0;
+const tasaValida = v => Number.isFinite(Number(v)) && Number(v) > 0;
+const fechaValida = v => typeof v === "string" && Number.isFinite(Date.parse(v)) && Date.parse(v) <= Date.now() + 60000;
+const snapshotValido = d => d && [d.bcv, d.eur, d.p2p].every(tasaValida) && fechaValida(d.actualizado);
+const ultimaFechaHist = h => Array.isArray(h) && h.length ? Date.parse(h[h.length - 1].t) || 0 : 0;
+function guardarTasas() {
+  lsSet("brecha-tasas", JSON.stringify(R));
+  render();
 }
-try { const s = JSON.parse(localStorage.getItem("brecha-tasas") || "null"); if (s && s.bcv > 0 && new Date(s.actualizado) > new Date(R.actualizado)) { R = s; render(); } } catch (e) {}
+function aplicarSnapshot(d) {
+  if (!snapshotValido(d)) return false;
+  let cambio = false;
+  if (Date.parse(d.actualizado) > Date.parse(R.actualizado)) {
+    R = { ...R, bcv: +d.bcv, eur: +d.eur, p2p: +d.p2p,
+      fechaBCV: d.fechaBCV || R.fechaBCV, actualizado: d.actualizado };
+    cambio = true;
+  }
+  if (ultimaFechaHist(d.hist) > ultimaFechaHist(R.hist)) {
+    R.hist = d.hist;
+    cambio = true;
+  }
+  if (cambio) guardarTasas();
+  return true;
+}
+async function obtenerJSON(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const r = await fetch(url, { cache: "no-store", signal: controller.signal, credentials: "omit" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally { clearTimeout(timer); }
+}
+async function cargarDirectas() {
+  const [usd, eur, p2p] = await Promise.all(FUENTES.map(obtenerJSON));
+  const vals = [usd?.promedio, eur?.promedio, p2p?.ask, p2p?.bid];
+  if (!vals.every(tasaValida)) throw new Error("Respuesta incompleta o inválida");
+  const [bcv, euro, ask, bid] = vals.map(Number);
+  const fecha = String(usd.fechaActualizacion || "").slice(0, 10);
+  R = { ...R, bcv, eur: euro, p2p: (ask + bid) / 2,
+    fechaBCV: /^\d{4}-\d{2}-\d{2}$/.test(fecha) ? fecha : R.fechaBCV,
+    actualizado: new Date().toISOString() };
+  guardarTasas();
+}
+function cargar() {
+  if (cargaEnCurso) return cargaEnCurso;
+  ultimaConsulta = Date.now();
+  estadoConsulta = "Actualizando…";
+  $("fresh").disabled = true;
+  fresh();
+  cargaEnCurso = (async () => {
+    const respaldo = obtenerJSON("rates.json?t=" + Date.now())
+      .then(aplicarSnapshot).catch(() => false);
+    const directa = cargarDirectas().then(() => true).catch(() => false);
+    const [hayRespaldo, hayDirecta] = await Promise.all([respaldo, directa]);
+    estadoConsulta = hayDirecta ? "Consulta directa" : hayRespaldo ? "Consulta directa no disponible; usando datos guardados" : "Sin conexión a las fuentes; mostrando datos guardados";
+  })().finally(() => {
+    cargaEnCurso = null;
+    $("fresh").disabled = false;
+    fresh();
+  });
+  return cargaEnCurso;
+}
+try { aplicarSnapshot(JSON.parse(lsGet("brecha-tasas") || "null")); } catch (e) {}
+$("fresh").addEventListener("click", cargar);
 cargar();
-setInterval(cargar, 10 * 60 * 1000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) cargar(); });
+setInterval(() => { if (!document.hidden) cargar(); }, INTERVALO_TASAS);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - ultimaConsulta >= INTERVALO_TASAS) cargar();
+});
 </script>
 </body>
 </html>
